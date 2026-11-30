@@ -25,7 +25,7 @@ table{width:100%;border-collapse:collapse}td,th{padding:7px 6px;border-bottom:1p
 .login{max-width:340px;margin:12vh auto;display:grid;gap:10px}
 #nota{display:none}
 @media print{body>*:not(#nota){display:none!important}#nota{display:block!important}body{background:#fff}}
-.rc{font:12px/1.4 monospace;color:#000;background:#fff;margin:0 auto;padding:2mm}
+.rc{box-sizing:border-box;font:11px/1.4 monospace;color:#000;background:#fff;margin:0 auto;padding:0}
 .rc hr{border:0;border-top:1px dashed #000;margin:5px 0}.rc .r{display:flex;justify-content:space-between;gap:6px}.rc .c{text-align:center}
 .modal{position:fixed;inset:0;background:#0007;display:grid;place-items:center;z-index:9}
 </style></head><body><div id="app"></div><div id="nota"></div><div id="modal"></div>
@@ -90,7 +90,7 @@ function calc(){const sub=cart.reduce((a,i)=>a+i.price*i.qty,0),pl=norm(val('pla
 function drawCart(){const c=calc();$('#cart').innerHTML=`<table>${cart.map(i=>`<tr><td>${esc(i.name)}</td><td><button onclick="qty(${i.id},-1)">−</button> ${i.qty} <button onclick="qty(${i.id},1)">+</button></td><td>${rp(i.price*i.qty)}</td></tr>`).join('')}</table>
   <p class=k>Subtotal ${rp(c.sub)}</p>${c.ds.map(x=>`<p class=k>Diskon ${esc(x.name)} ${x.percent}%</p>`).join('')}${c.L?`<p class=k>Loyalty ${visits%(c.L.loyalty_n+1)}/${c.L.loyalty_n}${c.free?' · 🎁 GRATIS '+rp(c.free):visits%(c.L.loyalty_n+1)==c.L.loyalty_n?' · giliran gratis: '+esc(P.find(x=>x.id==c.L.free_product_id)?.name||'menu loyalty'):''}</p>`:''}<div class=v>Total ${rp(c.total)}</div>`}
 function platIn(){clearTimeout(tm);tm=setTimeout(async()=>{const pl=norm(val('plat'));
-  if(pl.length<3){member=null;visits=0;$('#mInfo').textContent='';return drawCart()}
+  if(pl.length<1){member=null;visits=0;$('#mInfo').textContent='';return drawCart()}
   const{data}=await sb.rpc('plate_info',{p_plate:pl,p_unit:unit});member=data?.member||null;visits=data?.visits||0;
   $('#mInfo').textContent=(member?`✓ Member ${member.type}: ${member.name} · `:'')+(visits?`${visits}x ${unit} sebelumnya`:'Plat baru, otomatis disimpan');drawCart()},400)}
 async function bayar(hold){if(!cart.length)return;
@@ -106,7 +106,7 @@ async function bayarOpen(id){const{error}=await sb.rpc('pay_sale',{p_id:id,p_pay
 /* ---------- NOTA ---------- */
 function renderNota(d){const s=d.sale,t=d.tpl||{},w=t.width||58;
   const R=(a,b)=>`<div class=r><span>${esc(a)}</span><span>${esc(b)}</span></div>`,n=v=>rp(v).replace('Rp ','');
-  return `<div class=rc style="width:${w-4}mm">${t.logo?`<div class=c><img src="${t.logo}" style="max-width:75%"></div>`:''}<div class=c><b>${esc(t.name)}</b><br>${esc(t.address)}<br>${esc(t.phone)}</div><hr>`
+  return `<div class=rc style="width:${w==80?72:48}mm">${t.logo?`<div class=c><img src="${t.logo}" style="max-width:75%"></div>`:''}<div class=c><b>${esc(t.name)}</b><br>${esc(t.address)}<br>${esc(t.phone)}</div><hr>`
    +R('No. '+s.id,new Date(s.created_at).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}))
    +(t.show_staff!==false&&s.staff?R('Kasir',s.staff):'')+(t.show_plate!==false&&s.plate?R('Plat',s.plate):'')+(s.member?R('Member',s.member):'')+'<hr>'
    +d.items.map(i=>`<div>${esc(i.name)}</div>`+R(i.qty+' x '+n(i.price),n(i.qty*i.price))).join('')+'<hr>'
@@ -117,7 +117,7 @@ function cetak(d){$('#nota').innerHTML=renderNota(d);let st=$('#pgs');if(!st){st
 async function cetakId(id){const{data,error}=await sb.rpc('get_receipt',{p_id:id});if(!err(error))cetak(data)}
 const SAMPLE={sale:{id:123,created_at:new Date(),plate:'AB1234CD',payment:'qris',subtotal:70000,discount:7000,total:63000,staff:'Nama Kasir',member:null},items:[{name:'Cuci Mobil',price:50000,qty:1},{name:'Wax',price:20000,qty:1}]};
 const tplForm=()=>({name:val('tn'),address:val('ta'),phone:val('tp'),footer:val('tf'),width:+val('tw'),show_staff:$('#ts').checked,show_plate:$('#tl').checked,logo:LOGO||null});
-function pv(){const t=tplForm();$('#pv').innerHTML=renderNota({...SAMPLE,tpl:t});$('#pv').style.width=t.width+'mm'}
+function pv(){const t=tplForm();$('#pv').innerHTML=renderNota({...SAMPLE,tpl:t});$('#pv').style.width=(t.width==80?72:48)+'mm'}
 function logoUp(inp){const f=inp.files[0];if(!f)return;const im=new Image();im.onload=()=>{const w=Math.min(300,im.width),h=Math.round(im.height*w/im.width),c=document.createElement('canvas');c.width=w;c.height=h;
   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,0,0,w,h);const g=x.getImageData(0,0,w,h),p=g.data;
   for(let i=0;i<p.length;i+=4){const v=(.3*p[i]+.59*p[i+1]+.11*p[i+2])>150?255:0;p[i]=p[i+1]=p[i+2]=v}x.putImageData(g,0,0);LOGO=c.toDataURL('image/png');pv()};im.src=URL.createObjectURL(f)}
