@@ -39,12 +39,12 @@ const err=e=>{if(e){alert(e.message);return true}};
 const norm=s=>(s||'').toUpperCase().replace(/\s+/g,'');
 const dg=s=>+String(s??'').replace(/\D/g,'')||0, num=id=>dg(val(id));
 document.addEventListener('input',e=>{if(e.target.classList.contains('rp')){const d=e.target.value.replace(/\D/g,'');e.target.value=d?(+d).toLocaleString('id-ID'):''}});
-const NAV=[['kasir','Kasir'],['menu','Menu'],['belanja','Belanja'],['riwayat','Riwayat'],['laporan','Laporan'],['diskon','Diskon'],['member','Member'],['staff','Staff'],['nota','Nota'],['auth','Authorization']];
+const NAV=[['kasir','Kasir'],['menu','Menu'],['belanja','Belanja'],['riwayat','Riwayat'],['laporan','Laporan'],['diskon','Diskon'],['member','Member'],['customer','Customer'],['staff','Staff'],['nota','Nota'],['auth','Authorization']];
 let me,unit='carwash',page='kasir',cart=[],member=null,P=[],D=[];
-const mgr=()=>me.role==='manager', sell=()=>me.role!=='pemegang_saham';
+const mgr=()=>me.role==='manager', sell=()=>['manager','kasir'].includes(me.role);
 const PAGES={};
 const LS={g:k=>{try{return localStorage.getItem(k)}catch{}},s:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
-const ALLOW={manager:NAV.map(n=>n[0]),kasir:['kasir','riwayat'],pemegang_saham:['nota','laporan','riwayat','menu','belanja','diskon','member','staff','auth']};
+const ALLOW={manager:NAV.map(n=>n[0]),kasir:['kasir','riwayat'],pemegang_saham:['nota','laporan','riwayat','menu','belanja','diskon','member','customer','staff','auth'],purchaser:['belanja'],financer:['laporan','belanja','riwayat']};
 
 async function boot(){
   const{data:{session}}=await sb.auth.getSession();
@@ -59,53 +59,70 @@ sb.auth.onAuthStateChange(e=>{if(e==='SIGNED_OUT')loginView()});
 
 function shell(){
   $('#app').innerHTML=`<header><b>Kasir</b><div class=tabs>${['carwash','cafe'].map(u=>`<button class="${u==unit?'on':''}" onclick="setUnit('${u}')">${u=='carwash'?'🚗 Carwash':'☕ Cafe'}</button>`).join('')}</div><span class=who>${esc(me.name)} · ${me.role.replace('_',' ')} <button onclick="sb.auth.signOut()">Keluar</button></span></header><nav>${NAV.filter(n=>ALLOW[me.role].includes(n[0])).map(n=>`<button id=n-${n[0]} onclick="go('${n[0]}')">${n[1]}</button>`).join('')}</nav><main id=main></main>`;
-  go(ALLOW[me.role].includes(page)?page:'laporan');
+  const A=ALLOW[me.role];go(A.includes(page)?page:A.includes('laporan')?'laporan':A[0]);
 }
 function setUnit(u){unit=u;shell()}
 async function go(p){page=p;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.id=='n-'+p));$('#main').innerHTML='Memuat...';await PAGES[p]()}
 
 /* ---------- KASIR ---------- */
+let OPEN=[],tm,visits=0,LASTR,LOGO='';
+const today=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Jakarta'});
+const eff=x=>x.active&&(!x.start_date||x.start_date<=today())&&(!x.end_date||x.end_date>=today());
+const jam=t=>new Date(t).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});
 PAGES.kasir=async()=>{
-  const[p,d]=await Promise.all([sb.from('v_menu').select('*').eq('unit',unit).order('name'),sb.from('discounts').select('*').eq('active',true)]);
-  P=p.data||[];D=d.data||[];cart=[];member=null;
+  const[p,d,o]=await Promise.all([sb.from('v_menu').select('*').eq('unit',unit).order('name'),sb.from('discounts').select('*').eq('active',true),sb.from('v_open').select('*').eq('unit',unit).order('opened_at')]);
+  P=p.data||[];D=d.data||[];OPEN=o.data||[];cart=[];member=null;visits=0;
   $('#main').innerHTML=`<div class=pos><div class=grid>${P.map(x=>`<button class=pr onclick="add(${x.id})"><b>${esc(x.name)}</b><div class=k>${rp(x.price)}</div></button>`).join('')||'<p class=k>Belum ada menu. Tambah di tab Menu.</p>'}</div>
-  <div class=card><div class=bar><input id=plat placeholder="Plat nomor (member)" style="flex:1"><button onclick=cariMember()>Cek</button></div><div id=mInfo class=k></div><div id=cart></div>
-  <select id=bayar style="width:100%;margin:10px 0"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><button class=p style="width:100%" onclick=bayar()>Bayar</button></div></div>`;
+  <div><div class=card><input id=plat placeholder="Plat nomor" oninput=platIn() style="width:100%"><div id=mInfo class=k style="margin:4px 0"></div><div id=cart></div>
+  <select id=pay style="width:100%;margin:10px 0"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select>
+  <button class=p style="width:100%" onclick="bayar(0)">Bayar</button><button style="width:100%;margin-top:8px" onclick="bayar(1)">Simpan, bayar nanti</button></div>
+  <div class=card><b>Belum dibayar (${OPEN.length})</b>${OPEN.map(x=>`<button class=pr style="width:100%;margin-top:8px" onclick="openBayar(${x.id})"><b>${esc(x.plate||'Tanpa plat')}</b> · ${rp(x.total)}<div class=k>${esc(x.items)} · masuk ${jam(x.opened_at)}</div></button>`).join('')||'<p class=k>Tidak ada antrian.</p>'}</div></div></div>`;
   drawCart();
 };
 function add(id){const p=P.find(x=>x.id==id),i=cart.find(x=>x.id==id);i?i.qty++:cart.push({id,name:p.name,price:+p.price,qty:1});drawCart()}
 function qty(id,d){const i=cart.find(x=>x.id==id);i.qty+=d;if(i.qty<1)cart=cart.filter(x=>x!=i);drawCart()}
-function calc(){const sub=cart.reduce((a,i)=>a+i.price*i.qty,0);
-  const ds=D.filter(x=>(x.unit=='all'||x.unit==unit)&&(x.kind=='umum'||(member&&x.kind=='member_'+member.type)));
-  const pct=Math.min(100,ds.reduce((a,x)=>a+Number(x.percent),0));const disc=Math.round(sub*pct/100);return{sub,ds,disc,total:sub-disc}}
+function calc(){const sub=cart.reduce((a,i)=>a+i.price*i.qty,0),pl=norm(val('plat'));
+  const ds=D.filter(x=>eff(x)&&x.kind!='loyalty'&&(x.unit=='all'||x.unit==unit)&&(x.kind=='umum'||(member&&x.kind=='member_'+member.type)));
+  let disc=Math.round(sub*Math.min(100,ds.reduce((a,x)=>a+Number(x.percent),0))/100),free=0;
+  const L=pl?D.find(x=>eff(x)&&x.kind=='loyalty'&&(x.unit=='all'||x.unit==unit)&&x.loyalty_n>0):null;
+  if(L&&cart.length&&visits%(L.loyalty_n+1)==L.loyalty_n){free=Math.min(Math.max(...cart.map(i=>i.price)),sub-disc);disc+=free}
+  return{sub,ds,disc,free,L,total:sub-disc}}
 function drawCart(){const c=calc();$('#cart').innerHTML=`<table>${cart.map(i=>`<tr><td>${esc(i.name)}</td><td><button onclick="qty(${i.id},-1)">−</button> ${i.qty} <button onclick="qty(${i.id},1)">+</button></td><td>${rp(i.price*i.qty)}</td></tr>`).join('')}</table>
-  <p class=k>Subtotal ${rp(c.sub)}</p>${c.ds.map(x=>`<p class=k>Diskon ${esc(x.name)} ${x.percent}%</p>`).join('')}<div class=v>Total ${rp(c.total)}</div>`}
-async function cariMember(){const pl=norm(val('plat'));if(!pl){member=null;$('#mInfo').textContent='';return drawCart()}
-  const{data}=await sb.from('members').select('*').eq('plate',pl).maybeSingle();member=data;
-  $('#mInfo').textContent=data?`✓ Member ${data.type}: ${data.name}`:'Plat belum terdaftar sebagai member';drawCart()}
-async function bayar(){if(!cart.length)return;const c=calc();
-  const{data:sid,error}=await sb.rpc('create_sale',{p_unit:unit,p_plate:val('plat')||null,p_payment:val('bayar'),p_items:cart.map(i=>({id:i.id,qty:i.qty}))});
-  if(err(error))return;
-  $('#modal').innerHTML=`<div class=modal><div class=card style="text-align:center;min-width:280px"><div class=v>✓ ${rp(c.total)}</div><p class=k>Transaksi #${sid} tersimpan</p><button class=p onclick="cetakId(${sid})">🖨️ Cetak nota</button> <button onclick="$('#modal').innerHTML='';PAGES.kasir()">Transaksi baru</button><p><label class=k><input type=checkbox ${LS.g('autoprint')=='1'?'checked':''} onchange="LS.s('autoprint',this.checked?'1':'0')"> Cetak otomatis</label></p></div></div>`;
-  if(LS.g('autoprint')=='1')cetakId(sid)}
+  <p class=k>Subtotal ${rp(c.sub)}</p>${c.ds.map(x=>`<p class=k>Diskon ${esc(x.name)} ${x.percent}%</p>`).join('')}${c.L?`<p class=k>Loyalty ${visits%(c.L.loyalty_n+1)}/${c.L.loyalty_n}${c.free?' · 🎁 GRATIS '+rp(c.free):''}</p>`:''}<div class=v>Total ${rp(c.total)}</div>`}
+function platIn(){clearTimeout(tm);tm=setTimeout(async()=>{const pl=norm(val('plat'));
+  if(pl.length<3){member=null;visits=0;$('#mInfo').textContent='';return drawCart()}
+  const{data}=await sb.rpc('plate_info',{p_plate:pl,p_unit:unit});member=data?.member||null;visits=data?.visits||0;
+  $('#mInfo').textContent=(member?`✓ Member ${member.type}: ${member.name} · `:'')+(visits?`${visits}x ${unit} sebelumnya`:'Plat baru, otomatis disimpan');drawCart()},400)}
+async function bayar(hold){if(!cart.length)return;
+  const{data:sid,error}=await sb.rpc('create_sale',{p_unit:unit,p_plate:val('plat')||null,p_payment:val('pay'),p_items:cart.map(i=>({id:i.id,qty:i.qty})),p_hold:!!hold});
+  if(err(error))return;if(hold){alert('Disimpan di Belum dibayar');return PAGES.kasir()}doneModal(sid)}
+async function doneModal(sid){const{data:d,error}=await sb.rpc('get_receipt',{p_id:sid});if(err(error))return PAGES.kasir();LASTR=d;
+  $('#modal').innerHTML=`<div class=modal><div class=card style="text-align:center;min-width:280px"><div class=v>✓ ${rp(d.sale.total)}</div><p class=k>Transaksi #${sid} tersimpan${+d.sale.discount?` · diskon ${rp(d.sale.discount)}`:''}</p><button class=p onclick="cetak(LASTR)">🖨️ Cetak nota</button> <button onclick="$('#modal').innerHTML='';PAGES.kasir()">Transaksi baru</button><p><label class=k><input type=checkbox ${LS.g('autoprint')=='1'?'checked':''} onchange="LS.s('autoprint',this.checked?'1':'0')"> Cetak otomatis</label></p></div></div>`;
+  if(LS.g('autoprint')=='1')cetak(d)}
+function openBayar(id){const o=OPEN.find(x=>x.id==id);
+  $('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px"><b>${esc(o.plate||'Tanpa plat')}</b><div class=k>${esc(o.items)}<br>Masuk ${jam(o.opened_at)}</div><p class=v>Estimasi ${rp(o.total)}</p><p class=k>Diskon dihitung ulang saat dibayar.</p><select id=obp style="width:100%"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><div class=bar style="margin-top:10px"><button class=p onclick="bayarOpen(${id})">Bayar</button><button class=x onclick="$('#modal').innerHTML='';batal(${id})">Batalkan</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div></div></div>`}
+async function bayarOpen(id){const{error}=await sb.rpc('pay_sale',{p_id:id,p_payment:val('obp')});if(err(error))return;doneModal(id)}
 
 /* ---------- NOTA ---------- */
 function renderNota(d){const s=d.sale,t=d.tpl||{},w=t.width||58;
   const R=(a,b)=>`<div class=r><span>${esc(a)}</span><span>${esc(b)}</span></div>`,n=v=>rp(v).replace('Rp ','');
-  return `<div class=rc style="width:${w-4}mm"><div class=c><b>${esc(t.name)}</b><br>${esc(t.address)}<br>${esc(t.phone)}</div><hr>`
+  return `<div class=rc style="width:${w-4}mm">${t.logo?`<div class=c><img src="${t.logo}" style="max-width:75%"></div>`:''}<div class=c><b>${esc(t.name)}</b><br>${esc(t.address)}<br>${esc(t.phone)}</div><hr>`
    +R('No. '+s.id,new Date(s.created_at).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}))
    +(t.show_staff!==false&&s.staff?R('Kasir',s.staff):'')+(t.show_plate!==false&&s.plate?R('Plat',s.plate):'')+(s.member?R('Member',s.member):'')+'<hr>'
    +d.items.map(i=>`<div>${esc(i.name)}</div>`+R(i.qty+' x '+n(i.price),n(i.qty*i.price))).join('')+'<hr>'
-   +R('Subtotal',n(s.subtotal))+(+s.discount?R('Diskon','-'+n(s.discount)):'')+`<b>${R('TOTAL',rp(s.total))}</b>`+R('Bayar',String(s.payment).toUpperCase())
+   +R('Subtotal',n(s.subtotal))+(+s.discount?R('Diskon','-'+n(s.discount)):'')+`<b>${R('TOTAL',rp(s.total))}</b>`+R('Bayar',String(s.payment||'').toUpperCase())
    +`<hr><div class=c>${esc(t.footer).replace(/\n/g,'<br>')}</div></div>`}
 function cetak(d){$('#nota').innerHTML=renderNota(d);let st=$('#pgs');if(!st){st=document.createElement('style');st.id='pgs';document.head.append(st)}
-  st.textContent=`@page{size:${d.tpl?.width||58}mm auto;margin:0}`;setTimeout(()=>window.print(),150)}
+  st.textContent=`@page{size:${d.tpl?.width||58}mm auto;margin:0}`;setTimeout(()=>window.print(),300)}
 async function cetakId(id){const{data,error}=await sb.rpc('get_receipt',{p_id:id});if(!err(error))cetak(data)}
 const SAMPLE={sale:{id:123,created_at:new Date(),plate:'AB1234CD',payment:'qris',subtotal:70000,discount:7000,total:63000,staff:'Nama Kasir',member:null},items:[{name:'Cuci Mobil',price:50000,qty:1},{name:'Wax',price:20000,qty:1}]};
-const tplForm=()=>({name:val('tn'),address:val('ta'),phone:val('tp'),footer:val('tf'),width:+val('tw'),show_staff:$('#ts').checked,show_plate:$('#tl').checked});
+const tplForm=()=>({name:val('tn'),address:val('ta'),phone:val('tp'),footer:val('tf'),width:+val('tw'),show_staff:$('#ts').checked,show_plate:$('#tl').checked,logo:LOGO||null});
 function pv(){const t=tplForm();$('#pv').innerHTML=renderNota({...SAMPLE,tpl:t});$('#pv').style.width=t.width+'mm'}
-PAGES.nota=async()=>{const{data:t}=await sb.from('receipt_templates').select('*').eq('unit',unit).single();const ds=mgr()?'':'disabled';
-  $('#main').innerHTML=`<div class=pos><div class=card oninput=pv() onchange=pv()><b>Template nota ${unit}</b><div style="display:grid;gap:8px;margin-top:10px"><input id=tn placeholder="Nama usaha" value="${esc(t.name)}" ${ds}><input id=ta placeholder=Alamat value="${esc(t.address)}" ${ds}><input id=tp placeholder="No. telp" value="${esc(t.phone)}" ${ds}><textarea id=tf rows=3 placeholder="Teks bawah nota" ${ds}>${esc(t.footer)}</textarea><select id=tw ${ds}><option value=58 ${t.width==58?'selected':''}>Kertas 58 mm<option value=80 ${t.width==80?'selected':''}>Kertas 80 mm</select><label><input type=checkbox id=ts ${t.show_staff?'checked':''} ${ds}> Tampilkan nama kasir</label><label><input type=checkbox id=tl ${t.show_plate?'checked':''} ${ds}> Tampilkan plat nomor</label>${mgr()?'<button class=p onclick=saveTpl()>Simpan template</button>':''}<button onclick="cetak({...SAMPLE,tpl:tplForm()})">🖨️ Cetak contoh</button></div></div><div class=card><div class=k>Pratinjau</div><div id=pv style="margin:8px auto;overflow:auto;box-shadow:0 0 0 1px #ccc"></div></div></div>`;pv()};
+function logoUp(inp){const f=inp.files[0];if(!f)return;const im=new Image();im.onload=()=>{const w=Math.min(300,im.width),h=Math.round(im.height*w/im.width),c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,0,0,w,h);const g=x.getImageData(0,0,w,h),p=g.data;
+  for(let i=0;i<p.length;i+=4){const v=(.3*p[i]+.59*p[i+1]+.11*p[i+2])>150?255:0;p[i]=p[i+1]=p[i+2]=v}x.putImageData(g,0,0);LOGO=c.toDataURL('image/png');pv()};im.src=URL.createObjectURL(f)}
+PAGES.nota=async()=>{const{data:t}=await sb.from('receipt_templates').select('*').eq('unit',unit).single();LOGO=t.logo||'';const ds=mgr()?'':'disabled';
+  $('#main').innerHTML=`<div class=pos><div class=card oninput=pv() onchange=pv()><b>Template nota ${unit}</b><div style="display:grid;gap:8px;margin-top:10px"><input id=tn placeholder="Nama usaha" value="${esc(t.name)}" ${ds}><input id=ta placeholder=Alamat value="${esc(t.address)}" ${ds}><input id=tp placeholder="No. telp" value="${esc(t.phone)}" ${ds}><textarea id=tf rows=3 placeholder="Teks bawah nota" ${ds}>${esc(t.footer)}</textarea><select id=tw ${ds}><option value=58 ${t.width==58?'selected':''}>Kertas 58 mm<option value=80 ${t.width==80?'selected':''}>Kertas 80 mm</select><label><input type=checkbox id=ts ${t.show_staff?'checked':''} ${ds}> Tampilkan nama kasir</label><label><input type=checkbox id=tl ${t.show_plate?'checked':''} ${ds}> Tampilkan plat nomor</label>${mgr()?'<label class=k>Logo (otomatis jadi hitam-putih untuk printer thermal)<input type=file accept="image/*" onchange="logoUp(this)"></label><button onclick="LOGO=\'\';pv()">Hapus logo</button><button class=p onclick=saveTpl()>Simpan template</button>':''}<button onclick="cetak({...SAMPLE,tpl:tplForm()})">🖨️ Cetak contoh</button></div></div><div class=card><div class=k>Pratinjau</div><div id=pv style="margin:8px auto;overflow:auto;box-shadow:0 0 0 1px #ccc"></div></div></div>`;pv()};
 async function saveTpl(){if(!err((await sb.from('receipt_templates').update(tplForm()).eq('unit',unit)).error))alert('Template tersimpan')}
 
 /* ---------- MENU ---------- */
@@ -120,20 +137,20 @@ async function del(t,id){if(confirm('Hapus?')&&!err((await sb.from(t).delete().e
 /* ---------- BELANJA ---------- */
 PAGES.belanja=async()=>{const t=new Date();t.setHours(0,0,0,0);
   const{data=[]}=await sb.from('expenses').select('*').gte('created_at',t.toISOString()).order('created_at',{ascending:false});
-  $('#main').innerHTML=(sell()?`<div class="card bar"><select id=eu><option value=carwash ${unit=='carwash'?'selected':''}>Carwash</option><option value=cafe ${unit=='cafe'?'selected':''}>Cafe</option></select><select id=em2><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><input id=ea class=rp inputmode=numeric placeholder=Jumlah><input id=en placeholder=Keterangan style="flex:1"><button class=p onclick=addExp()>Simpan</button></div>`:'')+
+  $('#main').innerHTML=(mgr()||me.role=='purchaser'?`<div class="card bar"><select id=eu><option value=carwash ${unit=='carwash'?'selected':''}>Carwash</option><option value=cafe ${unit=='cafe'?'selected':''}>Cafe</option></select><select id=em2><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><input id=ea class=rp inputmode=numeric placeholder=Jumlah><input id=en placeholder=Keterangan style="flex:1"><button class=p onclick=addExp()>Simpan</button></div>`:'')+
   `<div class=card><b>Belanja hari ini</b><table>${data.map(x=>`<tr><td>${x.unit}<td>${x.method}<td>${esc(x.note)}<td>${rp(x.amount)}<td>${mgr()?`<button class=x onclick="del('expenses',${x.id})">Hapus</button>`:''}</tr>`).join('')}</table></div>`};
 async function addExp(){if(!num('ea'))return;if(!err((await sb.from('expenses').insert({unit:val('eu'),method:val('em2'),amount:num('ea'),note:val('en'),staff_id:me.id})).error))go('belanja')}
 
 /* ---------- RIWAYAT ---------- */
 PAGES.riwayat=async()=>{
   const{data=[]}=await sb.from('v_riwayat').select('*').eq('unit',unit).order('created_at',{ascending:false});
-  const ok=data.filter(x=>x.status!='batal');
-  $('#main').innerHTML=`<div class=card><b>Penjualan hari ini (${unit}): ${ok.length} transaksi${me.role!='kasir'?' · '+rp(ok.reduce((a,x)=>a+ +x.total,0)):''}${ok.length<data.length?` · ${data.length-ok.length} batal`:''}</b><table>${data.map(x=>{const b=x.status=='batal',st=b?'text-decoration:line-through;opacity:.6':'',can=!b&&me.role!='pemegang_saham'&&(mgr()||x.staff_id==me.id);
-  return`<tr><td>${new Date(x.created_at).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'})}<td><span style="${st}">${esc(x.items)}</span>${x.plate?`<div class=k>${esc(x.plate)}</div>`:''}${b?`<div style="color:#dc2626;font-size:13px">Dibatalkan oleh ${esc(x.cancelled_by_name)}: ${esc(x.cancel_reason)}</div>`:''}<td>${x.payment}<td>${esc(x.staff_name)}<td><span style="${st}">${rp(x.total)}</span><td>${!b?`<button onclick="cetakId(${x.id})">🖨️</button> `:''}${can?`<button class=x onclick="batal(${x.id})">Batalkan</button>`:''}</tr>`}).join('')}</table></div>`};
+  const ok=data.filter(x=>x.status=='selesai'),nb=data.filter(x=>x.status=='batal').length;
+  $('#main').innerHTML=`<div class=card><b>Penjualan hari ini (${unit}): ${ok.length} transaksi${me.role!='kasir'?' · '+rp(ok.reduce((a,x)=>a+ +x.total,0)):''}${nb?` · ${nb} batal`:''}</b><table>${data.map(x=>{const b=x.status=='batal',o=x.status=='belum_bayar',st=b?'text-decoration:line-through;opacity:.6':'',can=!b&&['manager','kasir'].includes(me.role)&&(mgr()||x.staff_id==me.id);
+  return`<tr><td>${jam(x.created_at)}<td><span style="${st}">${esc(x.items)}</span>${x.plate?`<div class=k>${esc(x.plate)}</div>`:''}${o?'<div class=k>⏳ Belum dibayar</div>':''}${b?`<div style="color:#dc2626;font-size:13px">Dibatalkan oleh ${esc(x.cancelled_by_name)}: ${esc(x.cancel_reason)}</div>`:''}<td>${x.payment||'-'}<td>${esc(x.staff_name)}<td><span style="${st}">${rp(x.total)}</span><td>${x.status=='selesai'?`<button onclick="cetakId(${x.id})">🖨️</button> `:''}${can?`<button class=x onclick="batal(${x.id})">Batalkan</button>`:''}</tr>`}).join('')}</table></div>`};
 async function batal(id){const r=prompt('Alasan pembatalan (wajib, tulis jelas):');if(r===null)return;
   if(r.trim().length<5)return alert('Alasan terlalu singkat (minimal 5 karakter).');
   if(!confirm('Batalkan transaksi ini? Tidak bisa dikembalikan.'))return;
-  if(!err((await sb.rpc('cancel_sale',{p_id:id,p_reason:r})).error))go('riwayat')}
+  if(!err((await sb.rpc('cancel_sale',{p_id:id,p_reason:r})).error))go(page)}
 
 /* ---------- LAPORAN ---------- */
 const D0=d=>{const x=new Date(d);x.setHours(0,0,0,0);return x};
@@ -159,9 +176,13 @@ async function lap(){const[a,b]=range(val('rk')),u=val('ru');
 
 /* ---------- DISKON ---------- */
 PAGES.diskon=async()=>{const{data=[]}=await sb.from('discounts').select('*').order('id');
-  $('#main').innerHTML=(mgr()?`<div class="card bar"><input id=dn placeholder="Nama diskon"><input id=dp type=number placeholder="%" style="width:80px"><select id=dk><option value=umum>Semua transaksi<option value=member_club>Member Club<option value=member_customer>Member Customer</select><select id=du><option value=all>Semua unit<option value=carwash>Carwash<option value=cafe>Cafe</select><button class=p onclick=addDisc()>Tambah</button></div>`:'')+
-  `<div class=card><p class=k>Diskon aktif otomatis diterapkan di setiap transaksi (diskon member hanya jika plat member dipilih). Jika ada beberapa, persentasenya dijumlahkan.</p><table>${data.map(x=>`<tr style="opacity:${x.active?1:.5}"><td>${esc(x.name)}<td>${x.percent}%<td>${x.kind}<td>${x.unit}<td>${mgr()?`<button onclick="tog('discounts',${x.id},${!x.active})">${x.active?'Nonaktif':'Aktif'}</button> <button class=x onclick="del('discounts',${x.id})">Hapus</button>`:''}</tr>`).join('')}</table></div>`};
-async function addDisc(){if(!val('dn')||!val('dp'))return;if(!err((await sb.from('discounts').insert({name:val('dn'),percent:+val('dp'),kind:val('dk'),unit:val('du')})).error))go('diskon')}
+  const stt=x=>!x.active?'Nonaktif':x.end_date&&x.end_date<today()?'Kedaluwarsa':x.start_date&&x.start_date>today()?'Terjadwal':'Aktif';
+  const kn={umum:'Semua transaksi',member_club:'Member Club',member_customer:'Member Customer',loyalty:'Loyalty (per plat)'};
+  $('#main').innerHTML=(mgr()?`<div class="card bar"><input id=dn placeholder="Nama diskon"><input id=dp type=number placeholder="%" style="width:80px"><input id=dl type=number placeholder="Loyalty: tiap N cuci" style="width:150px"><select id=dk>${Object.entries(kn).map(([k,v])=>`<option value=${k}>${v}`).join('')}</select><select id=du><option value=all>Semua unit<option value=carwash>Carwash<option value=cafe>Cafe</select><label class=k>Mulai <input type=date id=ds></label><label class=k>Sampai <input type=date id=de></label><button class=p onclick=addDisc()>Tambah</button></div>`:'')+
+  `<div class=card><p class=k>Diskon otomatis diterapkan di setiap transaksi selama status Aktif dan dalam periode. Diskon yang lewat tanggal "Sampai" otomatis tidak berlaku. Loyalty: isi N=9 berarti cuci ke-10 gratis (1 item termahal), dihitung per plat nomor.</p><div style="overflow-x:auto"><table><tr><th>Nama<th>Nilai<th>Untuk<th>Unit<th>Periode<th>Status<th></tr>${data.map(x=>`<tr style="opacity:${stt(x)=='Aktif'?1:.55}"><td>${esc(x.name)}<td>${x.kind=='loyalty'?`ke-${x.loyalty_n+1} gratis`:x.percent+'%'}<td>${kn[x.kind]}<td>${x.unit}<td>${x.start_date||'-'} s/d ${x.end_date||'-'}<td><b>${stt(x)}</b><td>${mgr()?`<button onclick="tog('discounts',${x.id},${!x.active})">${x.active?'Nonaktifkan':'Aktifkan'}</button> <button class=x onclick="del('discounts',${x.id})">Hapus</button>`:''}</tr>`).join('')}</table></div></div>`};
+async function addDisc(){const k=val('dk'),ly=k=='loyalty';if(!val('dn')||(ly?!+val('dl'):!+val('dp')))return alert('Lengkapi nama dan nilai diskon');
+  if(val('ds')&&val('de')&&val('de')<val('ds'))return alert('Tanggal "Sampai" harus setelah "Mulai"');
+  if(!err((await sb.from('discounts').insert({name:val('dn'),percent:ly?0:+val('dp'),kind:k,unit:val('du'),start_date:val('ds')||null,end_date:val('de')||null,loyalty_n:ly?+val('dl'):null})).error))go('diskon')}
 
 /* ---------- MEMBER ---------- */
 PAGES.member=async()=>{const{data=[]}=await sb.from('members').select('*').order('plate');
@@ -169,11 +190,17 @@ PAGES.member=async()=>{const{data=[]}=await sb.from('members').select('*').order
   `<div class=card><table>${data.map(x=>`<tr><td>${esc(x.plate)}<td>${esc(x.name)}<td>${x.type}<td>${mgr()?`<button class=x onclick="del('members',${x.id})">Hapus</button>`:''}</tr>`).join('')}</table></div>`};
 async function addMember(){if(!val('mp')||!val('mn'))return;if(!err((await sb.from('members').insert({plate:norm(val('mp')),name:val('mn'),type:val('mt')})).error))go('member')}
 
+/* ---------- CUSTOMER ---------- */
+let CUST=[];
+PAGES.customer=async()=>{const{data=[]}=await sb.from('v_customers').select('*').order('visits',{ascending:false});CUST=data;
+  $('#main').innerHTML=`<div class="card bar"><input id=cq placeholder="Cari plat nomor..." oninput=drawCust() style="flex:1"><span class=k>${data.length} plat tercatat (otomatis dari transaksi carwash)</span></div><div class=card style="overflow-x:auto"><table id=ct></table></div>`;drawCust()};
+function drawCust(){const q=norm(val('cq'));$('#ct').innerHTML='<tr><th>Plat<th>Member<th>Cuci<th>Total belanja<th>Terakhir</tr>'+CUST.filter(x=>x.plate.includes(q)).map(x=>`<tr><td><b>${esc(x.plate)}</b><td>${x.member_name?`${esc(x.member_name)} (${x.member_type})`:'-'}<td>${x.visits}x<td>${rp(x.spent)}<td>${x.last_visit?new Date(x.last_visit).toLocaleDateString('id-ID'):'-'}</tr>`).join('')}
+
 /* ---------- STAFF & AUTHORIZATION ---------- */
 const staffPage=roles=>async()=>{const{data=[]}=await sb.from('staff').select('*').in('role',roles).order('name');
   $('#main').innerHTML=(mgr()?`<div class="card bar"><input id=sn placeholder=Nama><input id=se type=email placeholder=Email><input id=sp type=password placeholder="Password (min 6)"><select id=sr>${roles.map(r=>`<option value=${r}>${r.replace('_',' ')}`).join('')}</select><button class=p onclick=addStaff()>Tambah</button></div>`:'')+
   `<div class=card><table>${data.map(x=>`<tr><td>${esc(x.name)}<td>${esc(x.email)}<td>${x.role}<td>${mgr()&&x.id!=me.id?`<button class=x onclick="del('staff','${x.id}')">Cabut akses</button>`:''}</tr>`).join('')}</table></div>`};
-PAGES.staff=staffPage(['manager','kasir']);PAGES.auth=staffPage(['pemegang_saham']);
+PAGES.staff=staffPage(['manager','kasir','purchaser','financer']);PAGES.auth=staffPage(['pemegang_saham']);
 async function addStaff(){if(!val('se')||val('sp').length<6)return alert('Email & password (min 6) wajib');
   const tmp=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
   const{data,error}=await tmp.auth.signUp({email:val('se'),password:val('sp')});if(err(error))return;
