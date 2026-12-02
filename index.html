@@ -58,7 +58,7 @@ async function login(){const{error}=await sb.auth.signInWithPassword({email:val(
 sb.auth.onAuthStateChange(e=>{if(e==='SIGNED_OUT')loginView()});
 
 function shell(){
-  $('#app').innerHTML=`<header><b>Kasir</b><div class=tabs>${['carwash','cafe'].map(u=>`<button class="${u==unit?'on':''}" onclick="setUnit('${u}')">${u=='carwash'?'🚗 Carwash':'☕ Cafe'}</button>`).join('')}</div><span class=who>${esc(me.name)} · ${me.role.replace('_',' ')} <button onclick="sb.auth.signOut()">Keluar</button></span></header><nav>${NAV.filter(n=>ALLOW[me.role].includes(n[0])).map(n=>`<button id=n-${n[0]} onclick="go('${n[0]}')">${n[1]}</button>`).join('')}</nav><main id=main></main>`;
+  $('#app').innerHTML=`<header><b>Kasir</b><div class=tabs>${['carwash','cafe'].map(u=>`<button class="${u==unit?'on':''}" onclick="setUnit('${u}')">${u=='carwash'?'🚗 Carwash':'☕ Cafe'}</button>`).join('')}</div><span class=who><button onclick=printerDlg()>🖨️</button> ${esc(me.name)} · ${me.role.replace('_',' ')} <button onclick="sb.auth.signOut()">Keluar</button></span></header><nav>${NAV.filter(n=>ALLOW[me.role].includes(n[0])).map(n=>`<button id=n-${n[0]} onclick="go('${n[0]}')">${n[1]}</button>`).join('')}</nav><main id=main></main>`;
   const A=ALLOW[me.role];go(A.includes(page)?page:A.includes('laporan')?'laporan':A[0]);
 }
 function setUnit(u){unit=u;shell()}
@@ -112,8 +112,44 @@ function renderNota(d){const s=d.sale,t=d.tpl||{},w=t.width||58;
    +d.items.map(i=>`<div>${esc(i.name)}</div>`+R(i.qty+' x '+n(i.price),n(i.qty*i.price))).join('')+'<hr>'
    +R('Subtotal',n(s.subtotal))+(+s.discount?R('Diskon','-'+n(s.discount)):'')+`<b>${R('TOTAL',rp(s.total))}</b>`+R('Bayar',String(s.payment||'').toUpperCase())
    +`<hr><div class=c>${esc(t.footer).replace(/\n/g,'<br>')}</div></div>`}
-function cetak(d){$('#nota').innerHTML=renderNota(d);let st=$('#pgs');if(!st){st=document.createElement('style');st.id='pgs';document.head.append(st)}
+function cetakBrowser(d){$('#nota').innerHTML=renderNota(d);let st=$('#pgs');if(!st){st=document.createElement('style');st.id='pgs';document.head.append(st)}
   st.textContent=`@page{size:${d.tpl?.width||58}mm auto;margin:0}`;setTimeout(()=>window.print(),300)}
+/* ---- Cetak langsung ESC/POS (USB / Bluetooth BLE), tanpa aplikasi tambahan ---- */
+let PRN=null;const enc=new TextEncoder();
+async function usbOpen(dev){await dev.open();if(!dev.configuration)await dev.selectConfiguration(1);let ifc=null,ep=null;
+  for(const i of dev.configuration.interfaces){for(const a of i.alternates){const e=a.endpoints.find(e=>e.direction=='out'&&e.type=='bulk');if(e){ifc=i.interfaceNumber;ep=e.endpointNumber;break}}if(ep!=null)break}
+  if(ep==null)throw new Error('Jalur cetak USB tidak ditemukan');await dev.claimInterface(ifc);
+  PRN={name:dev.productName||'Printer USB',write:async b=>{for(let i=0;i<b.length;i+=4096)await dev.transferOut(ep,b.slice(i,i+4096))}}}
+async function connUSB(){if(!navigator.usb)throw new Error('Browser tidak mendukung WebUSB (pakai Chrome di Android)');await usbOpen(await navigator.usb.requestDevice({filters:[]}))}
+async function connBLE(){if(!navigator.bluetooth)throw new Error('Browser tidak mendukung Web Bluetooth');
+  const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0xff00,0xffe0,0xfee7,0x18f0,'49535343-fe7d-4ae5-8fa9-9fafd205e455','e7810a71-73ae-499d-8c15-faa9aef0c3f2']});
+  const g=await dev.gatt.connect();let ch=null;
+  for(const sv of await g.getPrimaryServices()){for(const c of await sv.getCharacteristics()){if(c.properties.writeWithoutResponse||c.properties.write){ch=c;break}}if(ch)break}
+  if(!ch)throw new Error('Printer ini bukan tipe BLE yang didukung. Gunakan USB.');
+  PRN={name:dev.name||'Printer BLE',write:async b=>{for(let i=0;i<b.length;i+=100){const p=b.slice(i,i+100);await(ch.properties.writeWithoutResponse?ch.writeValueWithoutResponse(p):ch.writeValue(p));await new Promise(r=>setTimeout(r,25))}}}}
+async function autoUSB(){try{if(!navigator.usb)return false;const[v]=await navigator.usb.getDevices();if(!v)return false;await usbOpen(v);return true}catch{return false}}
+function logoBytes(url){return new Promise(res=>{const im=new Image();im.onerror=()=>res([]);im.onload=()=>{const w=(Math.min(256,im.width)&~7)||8,h=Math.round(im.height*w/im.width),c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,0,0,w,h);const p=x.getImageData(0,0,w,h).data,bp=w/8,o=[29,118,48,0,bp&255,bp>>8,h&255,h>>8];
+  for(let y=0;y<h;y++)for(let b=0;b<bp;b++){let v=0;for(let k=0;k<8;k++)v=(v<<1)|(p[(y*w+b*8+k)*4]<128?1:0);o.push(v)}o.push(10);res(o)};im.src=url})}
+async function escpos(d){const s=d.sale,t=d.tpl||{},W=32,o=[],n=v=>rp(v).replace('Rp ',''),A=x=>String(x??'').normalize('NFD').replace(/[^\x20-\x7e\n]/g,''),T=x=>o.push(...enc.encode(A(x)));
+  const L=(l,r)=>{l=A(l);r=A(r);T(l.slice(0,Math.max(0,W-r.length-1)).padEnd(W-r.length)+r+'\n')},hr=()=>T('-'.repeat(W)+'\n');
+  o.push(27,64,27,97,1);if(t.logo)o.push(...await logoBytes(t.logo));
+  o.push(27,69,1);T((t.name||'')+'\n');o.push(27,69,0);if(t.address)T(t.address+'\n');if(t.phone)T(t.phone+'\n');o.push(27,97,0);hr();
+  L('No. '+s.id,new Date(s.created_at).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}));
+  if(t.show_staff!==false&&s.staff)L('Kasir',s.staff);if(t.show_plate!==false&&s.plate)L('Plat',s.plate);if(s.member)L('Member',s.member);hr();
+  d.items.forEach(i=>{T(i.name+'\n');L(i.qty+' x '+n(i.price),n(i.qty*i.price))});hr();
+  L('Subtotal',n(s.subtotal));if(+s.discount)L('Diskon','-'+n(s.discount));
+  o.push(27,69,1);L('TOTAL',rp(s.total));o.push(27,69,0);L('Bayar',String(s.payment||'').toUpperCase());hr();
+  o.push(27,97,1);T((t.footer||'')+'\n');o.push(27,100,4);return new Uint8Array(o)}
+function rawbt(b){let t='';for(let i=0;i<b.length;i+=8192)t+=String.fromCharCode.apply(null,b.subarray(i,i+8192));
+  location.href='intent:base64,'+btoa(t)+'#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;'}
+async function cetak(d){const m=LS.g('pmode')||'auto';
+  if(m=='rawbt'){try{return rawbt(await escpos(d))}catch(e){alert('RawBT gagal: '+e.message)}}
+  else if(m=='auto'){try{if(PRN||await autoUSB()){await PRN.write(await escpos(d));return}}catch(e){PRN=null;alert('Cetak langsung gagal ('+e.message+'). Memakai cetak browser.')}}
+  cetakBrowser(d)}
+function printerDlg(){$('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px;max-width:92vw"><b>🖨️ Printer</b><p class=k id=pst>${PRN?'Tersambung: '+esc(PRN.name):'Belum tersambung (memakai cetak browser)'}</p><div style="display:grid;gap:8px"><button onclick="pconn('usb')">Sambung USB (kabel OTG)</button><button onclick="pconn('ble')">Sambung Bluetooth (BLE)</button><button class=p onclick="ptest()">Tes cetak</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div><label class=k style="display:block;margin-top:10px">Cara cetak<select id=pm onchange="LS.s('pmode',this.value)" style="width:100%"><option value=auto>Otomatis (USB/BLE langsung, jika tidak ada pakai dialog browser)<option value=rawbt>Lewat aplikasi RawBT<option value=browser>Dialog cetak browser</select></label><p class=k>RawBT: pastikan aplikasi RawBT terpasang dan printer sudah jadi default di RawBT.</p></div></div>`;$('#pm').value=LS.g('pmode')||'auto'}
+async function pconn(k){try{k=='usb'?await connUSB():await connBLE();$('#pst').textContent='Tersambung: '+PRN.name}catch(e){if(e.name!='NotFoundError')alert('Gagal: '+e.message)}}
+function ptest(){cetak({sale:{id:0,created_at:new Date(),subtotal:0,discount:0,total:0,payment:'tes'},items:[{name:'TES PRINTER',price:0,qty:1}],tpl:{name:'TES PRINTER',footer:'Printer OK'}})}
 async function cetakId(id){const{data,error}=await sb.rpc('get_receipt',{p_id:id});if(!err(error))cetak(data)}
 const SAMPLE={sale:{id:123,created_at:new Date(),plate:'AB1234CD',payment:'qris',subtotal:70000,discount:7000,total:63000,staff:'Nama Kasir',member:null},items:[{name:'Cuci Mobil',price:50000,qty:1},{name:'Wax',price:20000,qty:1}]};
 const tplForm=()=>({name:val('tn'),address:val('ta'),phone:val('tp'),footer:val('tf'),width:+val('tw'),show_staff:$('#ts').checked,show_plate:$('#tl').checked,logo:LOGO||null});
