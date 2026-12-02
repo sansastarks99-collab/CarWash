@@ -69,39 +69,49 @@ let OPEN=[],tm,visits=0,LASTR,LOGO='';
 const today=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Jakarta'});
 const eff=x=>x.active&&(!x.start_date||x.start_date<=today())&&(!x.end_date||x.end_date>=today());
 const jam=t=>new Date(t).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});
+let ktab='carwash',FIN=()=>{};
+function toast(m){const e=document.createElement('div');e.textContent=m;e.style.cssText='position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#16a34a;color:#fff;padding:10px 18px;border-radius:10px;z-index:99';document.body.append(e);setTimeout(()=>e.remove(),2500)}
 PAGES.kasir=async()=>{
-  const[p,d,o]=await Promise.all([sb.from('v_menu').select('*').eq('unit',unit).order('name'),sb.from('discounts').select('*').eq('active',true),sb.from('v_open').select('*').eq('unit',unit).order('opened_at')]);
-  P=p.data||[];D=d.data||[];OPEN=o.data||[];cart=[];member=null;visits=0;
-  $('#main').innerHTML=`<div class=pos><div class=grid>${P.map(x=>`<button class=pr onclick="add(${x.id})"><b>${esc(x.name)}</b><div class=k>${rp(x.price)}</div></button>`).join('')||'<p class=k>Belum ada menu. Tambah di tab Menu.</p>'}</div>
+  const[p,d,o]=await Promise.all([sb.from('v_menu').select('*').order('name'),sb.from('discounts').select('*').eq('active',true),sb.from('v_open').select('*').order('opened_at')]);
+  P=p.data||[];D=d.data||[];OPEN=o.data||[];cart=[];member=null;visits={};ktab=unit;
+  $('#main').innerHTML=`<div class=pos><div><div class=bar id=ktabs></div><div class=grid id=menu></div></div>
   <div><div class=card><input id=plat placeholder="Plat nomor" oninput=platIn() style="width:100%"><div id=mInfo class=k style="margin:4px 0"></div><div id=cart></div>
   <select id=pay style="width:100%;margin:10px 0"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select>
   <button class=p style="width:100%" onclick="bayar(0)">Bayar</button><button style="width:100%;margin-top:8px" onclick="bayar(1)">Simpan, bayar nanti</button></div>
-  <div class=card><b>Belum dibayar (${OPEN.length})</b>${OPEN.map(x=>`<button class=pr style="width:100%;margin-top:8px" onclick="openBayar(${x.id})"><b>${esc(x.plate||'Tanpa plat')}</b> · ${rp(x.total)}<div class=k>${esc(x.items)} · masuk ${jam(x.opened_at)}</div></button>`).join('')||'<p class=k>Tidak ada antrian.</p>'}</div></div></div>`;
-  drawCart();
-};
-function add(id){const p=P.find(x=>x.id==id),i=cart.find(x=>x.id==id);i?i.qty++:cart.push({id,name:p.name,price:+p.price,qty:1});drawCart()}
+  <div class=card><b>Belum dibayar (${OPEN.length})</b>${OPEN.map(x=>`<button class=pr style="width:100%;margin-top:8px" onclick="openBayar('${x.id}')"><b>${esc(x.plate||'Tanpa plat')}</b> · ${rp(x.total)}<div class=k>${esc(x.items)} · masuk ${jam(x.opened_at)}</div></button>`).join('')||'<p class=k>Tidak ada antrian.</p>'}</div></div></div>`;
+  drawMenu();drawCart()};
+function drawMenu(){$('#ktabs').innerHTML=['carwash','cafe'].map(u=>`<button class="${u==ktab?'p':''}" onclick="ktab='${u}';drawMenu()">${u=='carwash'?'🚗 Carwash':'☕ Cafe'}</button>`).join('');
+  $('#menu').innerHTML=P.filter(x=>x.unit==ktab).map(x=>`<button class=pr onclick="add(${x.id})"><b>${esc(x.name)}</b><div class=k>${rp(x.price)}</div></button>`).join('')||'<p class=k>Belum ada menu di unit ini. Tambah di tab Menu.</p>'}
+function add(id){const p=P.find(x=>x.id==id),i=cart.find(x=>x.id==id);i?i.qty++:cart.push({id,unit:p.unit,name:p.name,price:+p.price,qty:1});drawCart()}
 function qty(id,d){const i=cart.find(x=>x.id==id);i.qty+=d;if(i.qty<1)cart=cart.filter(x=>x!=i);drawCart()}
-function calc(){const sub=cart.reduce((a,i)=>a+i.price*i.qty,0),pl=norm(val('plat'));
-  const ds=D.filter(x=>eff(x)&&x.kind!='loyalty'&&(x.unit=='all'||x.unit==unit)&&(x.kind=='umum'||(member&&x.kind=='member_'+member.type)));
-  let disc=Math.round(sub*Math.min(100,ds.reduce((a,x)=>a+Number(x.percent),0))/100),free=0;
-  const L=pl?D.find(x=>eff(x)&&x.kind=='loyalty'&&(x.unit=='all'||x.unit==unit)&&x.loyalty_n>0&&x.free_product_id):null;
-  const fi=L?cart.find(i=>i.id==L.free_product_id):null;if(fi&&visits%(L.loyalty_n+1)==L.loyalty_n){free=Math.min(fi.price,sub-disc);disc+=free}
-  return{sub,ds,disc,free,L,total:sub-disc}}
-function drawCart(){const c=calc();$('#cart').innerHTML=`<table>${cart.map(i=>`<tr><td>${esc(i.name)}</td><td><button onclick="qty(${i.id},-1)">−</button> ${i.qty} <button onclick="qty(${i.id},1)">+</button></td><td>${rp(i.price*i.qty)}</td></tr>`).join('')}</table>
-  <p class=k>Subtotal ${rp(c.sub)}</p>${c.ds.map(x=>`<p class=k>Diskon ${esc(x.name)} ${x.percent}%</p>`).join('')}${c.L?`<p class=k>Loyalty ${visits%(c.L.loyalty_n+1)}/${c.L.loyalty_n}${c.free?' · 🎁 GRATIS '+rp(c.free):visits%(c.L.loyalty_n+1)==c.L.loyalty_n?' · giliran gratis: '+esc(P.find(x=>x.id==c.L.free_product_id)?.name||'menu loyalty'):''}</p>`:''}<div class=v>Total ${rp(c.total)}</div>`}
+function calc(){const pl=norm(val('plat'));let sub=0,disc=0,free=0;const ds={},Ls=[];
+  for(const u of['carwash','cafe']){const it=cart.filter(i=>i.unit==u);if(!it.length)continue;const su=it.reduce((a,i)=>a+i.price*i.qty,0);
+    const dsu=D.filter(x=>eff(x)&&x.kind!='loyalty'&&(x.unit=='all'||x.unit==u)&&(x.kind=='umum'||(member&&x.kind=='member_'+member.type)));
+    let du=Math.round(su*Math.min(100,dsu.reduce((a,x)=>a+Number(x.percent),0))/100),f=0;dsu.forEach(x=>ds[x.id]=x);
+    const L=pl?D.find(x=>eff(x)&&x.kind=='loyalty'&&(x.unit=='all'||x.unit==u)&&x.loyalty_n>0&&x.free_product_id):null,vu=visits[u]||0;
+    if(L){const fi=it.find(i=>i.id==L.free_product_id);if(fi&&vu%(L.loyalty_n+1)==L.loyalty_n){f=Math.min(fi.price,su-du);du+=f}Ls.push({L,u,vu,f})}
+    sub+=su;disc+=du;free+=f}
+  return{sub,ds:Object.values(ds),disc,free,Ls,total:sub-disc}}
+function drawCart(){const c=calc();$('#cart').innerHTML=`<table>${cart.map(i=>`<tr><td>${i.unit=='cafe'?'☕':'🚗'} ${esc(i.name)}</td><td><button onclick="qty(${i.id},-1)">−</button> ${i.qty} <button onclick="qty(${i.id},1)">+</button></td><td>${rp(i.price*i.qty)}</td></tr>`).join('')}</table>
+  <p class=k>Subtotal ${rp(c.sub)}</p>${c.ds.map(x=>`<p class=k>Diskon ${esc(x.name)} ${x.percent}%</p>`).join('')}${c.Ls.map(y=>`<p class=k>Loyalty ${y.u} ${y.vu%(y.L.loyalty_n+1)}/${y.L.loyalty_n}${y.f?' · 🎁 GRATIS '+rp(y.f):y.vu%(y.L.loyalty_n+1)==y.L.loyalty_n?' · giliran gratis: '+esc(P.find(x=>x.id==y.L.free_product_id)?.name||'menu loyalty'):''}</p>`).join('')}<div class=v>Total ${rp(c.total)}</div>`}
 function platIn(){clearTimeout(tm);tm=setTimeout(async()=>{const pl=norm(val('plat'));
-  if(pl.length<1){member=null;visits=0;$('#mInfo').textContent='';return drawCart()}
-  const{data}=await sb.rpc('plate_info',{p_plate:pl,p_unit:unit});member=data?.member||null;visits=data?.visits||0;
-  $('#mInfo').textContent=(member?`✓ Member ${member.type}: ${member.name} · `:'')+(visits?`${visits}x ${unit} sebelumnya`:'Plat baru, otomatis disimpan');drawCart()},400)}
+  if(pl.length<1){member=null;visits={};$('#mInfo').textContent='';return drawCart()}
+  const{data}=await sb.rpc('plate_info',{p_plate:pl,p_unit:unit});member=data?.member||null;visits=data?.visits||{};
+  const tv=(visits.carwash||0)+(visits.cafe||0);
+  $('#mInfo').textContent=(member?`✓ Member ${member.type}: ${member.name} · `:'')+(tv?`${visits.carwash||0}x cuci · ${visits.cafe||0}x cafe sebelumnya`:'Plat baru, otomatis disimpan');drawCart()},400)}
 async function bayar(hold){if(!cart.length)return;
-  const{data:sid,error}=await sb.rpc('create_sale',{p_unit:unit,p_plate:val('plat')||null,p_payment:val('pay'),p_items:cart.map(i=>({id:i.id,qty:i.qty})),p_hold:!!hold});
-  if(err(error))return;if(hold){alert('Disimpan di Belum dibayar');return PAGES.kasir()}doneModal(sid)}
-async function doneModal(sid){const{data:d,error}=await sb.rpc('get_receipt',{p_id:sid});if(err(error))return PAGES.kasir();LASTR=d;
-  $('#modal').innerHTML=`<div class=modal><div class=card style="text-align:center;min-width:280px"><div class=v>✓ ${rp(d.sale.total)}</div><p class=k>Transaksi #${sid} tersimpan${+d.sale.discount?` · diskon ${rp(d.sale.discount)}`:''}</p><button class=p onclick="cetak(LASTR)">🖨️ Cetak nota</button> <button onclick="$('#modal').innerHTML='';PAGES.kasir()">Transaksi baru</button><p><label class=k><input type=checkbox ${LS.g('autoprint')=='1'?'checked':''} onchange="LS.s('autoprint',this.checked?'1':'0')"> Cetak otomatis</label></p></div></div>`;
-  if(LS.g('autoprint')=='1')cetak(d)}
+  const{data:gid,error}=await sb.rpc('create_sale_group',{p_plate:val('plat')||null,p_payment:val('pay'),p_items:cart.map(i=>({id:i.id,qty:i.qty})),p_hold:!!hold});
+  if(err(error))return;if(hold){toast('Disimpan di Belum dibayar');return PAGES.kasir()}doneModal(gid)}
+async function doneModal(gid){const{data:d,error}=await sb.rpc('get_receipt_group',{p_gid:gid});if(err(error))return PAGES.kasir();LASTR=d;
+  FIN=()=>{$('#modal').innerHTML='';PAGES.kasir()};
+  if(LS.g('autoprint')=='1'){cetak(d);toast('✓ Tersimpan '+rp(d.sale.total));return FIN()}
+  $('#modal').innerHTML=`<div class=modal><div class=card style="text-align:center;min-width:280px"><div class=v>✓ ${rp(d.sale.total)}</div><p class=k>Transaksi #${d.sale.id} tersimpan${+d.sale.discount?` · diskon ${rp(d.sale.discount)}`:''}</p><button class=p onclick="cetak(LASTR);FIN()">🖨️ Cetak nota</button> <button onclick="FIN()">Lewati</button></div></div>`}
 function openBayar(id){const o=OPEN.find(x=>x.id==id);
-  $('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px"><b>${esc(o.plate||'Tanpa plat')}</b><div class=k>${esc(o.items)}<br>Masuk ${jam(o.opened_at)}</div><p class=v>Estimasi ${rp(o.total)}</p><p class=k>Diskon dihitung ulang saat dibayar.</p><select id=obp style="width:100%"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><div class=bar style="margin-top:10px"><button class=p onclick="bayarOpen(${id})">Bayar</button><button class=x onclick="$('#modal').innerHTML='';batal(${id})">Batalkan</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div></div></div>`}
-async function bayarOpen(id){const{error}=await sb.rpc('pay_sale',{p_id:id,p_payment:val('obp')});if(err(error))return;doneModal(id)}
+  $('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px"><b>${esc(o.plate||'Tanpa plat')}</b><div class=k>${esc(o.items)}<br>Masuk ${jam(o.opened_at)}</div><p class=v>Estimasi ${rp(o.total)}</p><p class=k>Diskon dihitung ulang saat dibayar.</p><select id=obp style="width:100%"><option value=tunai>Tunai</option><option value=qris>QRIS</option></select><div class=bar style="margin-top:10px"><button class=p onclick="bayarOpen('${id}')">Bayar</button><button class=x onclick="$('#modal').innerHTML='';batalG('${id}')">Batalkan</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div></div></div>`}
+async function bayarOpen(id){const{error}=await sb.rpc('pay_group',{p_gid:id,p_payment:val('obp')});if(err(error))return;doneModal(id)}
+async function batalG(g){const r=prompt('Alasan pembatalan (wajib, tulis jelas):');if(r===null)return;
+  if(r.trim().length<5)return alert('Alasan terlalu singkat (minimal 5 karakter).');if(!confirm('Batalkan seluruh transaksi ini?'))return;
+  if(!err((await sb.rpc('cancel_group',{p_gid:g,p_reason:r})).error))go(page)}
 
 /* ---------- NOTA ---------- */
 function renderNota(d){const s=d.sale,t=d.tpl||{},w=t.width||58;
@@ -128,12 +138,12 @@ async function connBLE(){if(!navigator.bluetooth)throw new Error('Browser tidak 
   if(!ch)throw new Error('Printer ini bukan tipe BLE yang didukung. Gunakan USB.');
   PRN={name:dev.name||'Printer BLE',write:async b=>{for(let i=0;i<b.length;i+=100){const p=b.slice(i,i+100);await(ch.properties.writeWithoutResponse?ch.writeValueWithoutResponse(p):ch.writeValue(p));await new Promise(r=>setTimeout(r,25))}}}}
 async function autoUSB(){try{if(!navigator.usb)return false;const[v]=await navigator.usb.getDevices();if(!v)return false;await usbOpen(v);return true}catch{return false}}
-function logoBytes(url){return new Promise(res=>{const im=new Image();im.onerror=()=>res([]);im.onload=()=>{const w=(Math.min(256,im.width)&~7)||8,h=Math.round(im.height*w/im.width),c=document.createElement('canvas');c.width=w;c.height=h;
-  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,0,0,w,h);const p=x.getImageData(0,0,w,h).data,bp=w/8,o=[29,118,48,0,bp&255,bp>>8,h&255,h>>8];
+function logoBytes(url,full){return new Promise(res=>{const im=new Image();im.onerror=()=>res([]);im.onload=()=>{const lw=(Math.min(256,im.width)&~7)||8,w=full,h=Math.round(im.height*lw/im.width),c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,Math.round((w-lw)/2),0,lw,h);const p=x.getImageData(0,0,w,h).data,bp=w/8,o=[29,118,48,0,bp&255,bp>>8,h&255,h>>8];
   for(let y=0;y<h;y++)for(let b=0;b<bp;b++){let v=0;for(let k=0;k<8;k++)v=(v<<1)|(p[(y*w+b*8+k)*4]<128?1:0);o.push(v)}o.push(10);res(o)};im.src=url})}
 async function escpos(d){const s=d.sale,t=d.tpl||{},W=32,o=[],n=v=>rp(v).replace('Rp ',''),A=x=>String(x??'').normalize('NFD').replace(/[^\x20-\x7e\n]/g,''),T=x=>o.push(...enc.encode(A(x)));
   const L=(l,r)=>{l=A(l);r=A(r);T(l.slice(0,Math.max(0,W-r.length-1)).padEnd(W-r.length)+r+'\n')},hr=()=>T('-'.repeat(W)+'\n');
-  o.push(27,64,27,97,1);if(t.logo)o.push(...await logoBytes(t.logo));
+  o.push(27,64,27,97,1);if(t.logo)o.push(...await logoBytes(t.logo,t.width==80?576:384));
   o.push(27,69,1);T((t.name||'')+'\n');o.push(27,69,0);if(t.address)T(t.address+'\n');if(t.phone)T(t.phone+'\n');o.push(27,97,0);hr();
   L('No. '+s.id,new Date(s.created_at).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}));
   if(t.show_staff!==false&&s.staff)L('Kasir',s.staff);if(t.show_plate!==false&&s.plate)L('Plat',s.plate);if(s.member)L('Member',s.member);hr();
@@ -147,9 +157,10 @@ async function cetak(d){const m=LS.g('pmode')||'auto';
   if(m=='rawbt'){try{return rawbt(await escpos(d))}catch(e){alert('RawBT gagal: '+e.message)}}
   else if(m=='auto'){try{if(PRN||await autoUSB()){await PRN.write(await escpos(d));return}}catch(e){PRN=null;alert('Cetak langsung gagal ('+e.message+'). Memakai cetak browser.')}}
   cetakBrowser(d)}
-function printerDlg(){$('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px;max-width:92vw"><b>🖨️ Printer</b><p class=k id=pst>${PRN?'Tersambung: '+esc(PRN.name):'Belum tersambung (memakai cetak browser)'}</p><div style="display:grid;gap:8px"><button onclick="pconn('usb')">Sambung USB (kabel OTG)</button><button onclick="pconn('ble')">Sambung Bluetooth (BLE)</button><button class=p onclick="ptest()">Tes cetak</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div><label class=k style="display:block;margin-top:10px">Cara cetak<select id=pm onchange="LS.s('pmode',this.value)" style="width:100%"><option value=auto>Otomatis (USB/BLE langsung, jika tidak ada pakai dialog browser)<option value=rawbt>Lewat aplikasi RawBT<option value=browser>Dialog cetak browser</select></label><p class=k>RawBT: pastikan aplikasi RawBT terpasang dan printer sudah jadi default di RawBT.</p></div></div>`;$('#pm').value=LS.g('pmode')||'auto'}
+function printerDlg(){$('#modal').innerHTML=`<div class=modal><div class=card style="min-width:300px;max-width:92vw"><b>🖨️ Printer</b><p class=k id=pst>${PRN?'Tersambung: '+esc(PRN.name):'Belum tersambung (memakai cetak browser)'}</p><div style="display:grid;gap:8px"><button onclick="pconn('usb')">Sambung USB (kabel OTG)</button><button onclick="pconn('ble')">Sambung Bluetooth (BLE)</button><button class=p onclick="ptest()">Tes cetak</button><button onclick="$('#modal').innerHTML=''">Tutup</button></div><label class=k style="display:block;margin-top:10px"><input type=checkbox ${LS.g('autoprint')=='1'?'checked':''} onchange="LS.s('autoprint',this.checked?'1':'0')"> Cetak otomatis setelah bayar</label><label class=k style="display:block;margin-top:10px">Cara cetak<select id=pm onchange="LS.s('pmode',this.value)" style="width:100%"><option value=auto>Otomatis (USB/BLE langsung, jika tidak ada pakai dialog browser)<option value=rawbt>Lewat aplikasi RawBT<option value=browser>Dialog cetak browser</select></label><p class=k>RawBT: pastikan aplikasi RawBT terpasang dan printer sudah jadi default di RawBT.</p></div></div>`;$('#pm').value=LS.g('pmode')||'auto'}
 async function pconn(k){try{k=='usb'?await connUSB():await connBLE();$('#pst').textContent='Tersambung: '+PRN.name}catch(e){if(e.name!='NotFoundError')alert('Gagal: '+e.message)}}
 function ptest(){cetak({sale:{id:0,created_at:new Date(),subtotal:0,discount:0,total:0,payment:'tes'},items:[{name:'TES PRINTER',price:0,qty:1}],tpl:{name:'TES PRINTER',footer:'Printer OK'}})}
+async function cetakG(g){const{data,error}=await sb.rpc('get_receipt_group',{p_gid:g});if(!err(error))cetak(data)}
 async function cetakId(id){const{data,error}=await sb.rpc('get_receipt',{p_id:id});if(!err(error))cetak(data)}
 const SAMPLE={sale:{id:123,created_at:new Date(),plate:'AB1234CD',payment:'qris',subtotal:70000,discount:7000,total:63000,staff:'Nama Kasir',member:null},items:[{name:'Cuci Mobil',price:50000,qty:1},{name:'Wax',price:20000,qty:1}]};
 const tplForm=()=>({name:val('tn'),address:val('ta'),phone:val('tp'),footer:val('tf'),width:+val('tw'),show_staff:$('#ts').checked,show_plate:$('#tl').checked,logo:LOGO||null});
@@ -182,7 +193,7 @@ PAGES.riwayat=async()=>{
   const{data=[]}=await sb.from('v_riwayat').select('*').eq('unit',unit).order('created_at',{ascending:false});
   const ok=data.filter(x=>x.status=='selesai'),nb=data.filter(x=>x.status=='batal').length;
   $('#main').innerHTML=`<div class=card><b>Penjualan hari ini (${unit}): ${ok.length} transaksi${me.role!='kasir'?' · '+rp(ok.reduce((a,x)=>a+ +x.total,0)):''}${nb?` · ${nb} batal`:''}</b><table>${data.map(x=>{const b=x.status=='batal',o=x.status=='belum_bayar',st=b?'text-decoration:line-through;opacity:.6':'',can=!b&&['manager','kasir'].includes(me.role)&&(mgr()||x.staff_id==me.id);
-  return`<tr><td>${jam(x.created_at)}<td><span style="${st}">${esc(x.items)}</span>${x.plate?`<div class=k>${esc(x.plate)}</div>`:''}${o?'<div class=k>⏳ Belum dibayar</div>':''}${b?`<div style="color:#dc2626;font-size:13px">Dibatalkan oleh ${esc(x.cancelled_by_name)}: ${esc(x.cancel_reason)}</div>`:''}<td>${x.payment||'-'}<td>${esc(x.staff_name)}<td><span style="${st}">${rp(x.total)}</span><td>${x.status=='selesai'?`<button onclick="cetakId(${x.id})">🖨️</button> `:''}${can?`<button class=x onclick="batal(${x.id})">Batalkan</button>`:''}</tr>`}).join('')}</table></div>`};
+  return`<tr><td>${jam(x.created_at)}<td><span style="${st}">${esc(x.items)}</span>${x.plate?`<div class=k>${esc(x.plate)}</div>`:''}${o?'<div class=k>⏳ Belum dibayar</div>':''}${b?`<div style="color:#dc2626;font-size:13px">Dibatalkan oleh ${esc(x.cancelled_by_name)}: ${esc(x.cancel_reason)}</div>`:''}<td>${x.payment||'-'}<td>${esc(x.staff_name)}<td><span style="${st}">${rp(x.total)}</span><td>${x.status=='selesai'?`<button onclick="cetakG('${x.group_id}')">🖨️</button> `:''}${can?`<button class=x onclick="batal(${x.id})">Batalkan</button>`:''}</tr>`}).join('')}</table></div>`};
 async function batal(id){const r=prompt('Alasan pembatalan (wajib, tulis jelas):');if(r===null)return;
   if(r.trim().length<5)return alert('Alasan terlalu singkat (minimal 5 karakter).');
   if(!confirm('Batalkan transaksi ini? Tidak bisa dikembalikan.'))return;
